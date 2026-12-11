@@ -1,0 +1,8 @@
+# Secretos y archivos locales que nunca deben subirse
+.env
+*.pem
+*.key
+infraestructura/.env
+# Archivos temporales del sistema
+Thumbs.db
+.DS_Store

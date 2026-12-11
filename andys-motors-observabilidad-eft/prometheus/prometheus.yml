@@ -1,0 +1,79 @@
+# =============================================================================
+# prometheus.yml - Andys Motors, plan de mejora del INC-2026-1114
+# -----------------------------------------------------------------------------
+# Qué recolecta: las seis plataformas del caso (métricas RED y de negocio),
+# el balanceador HAProxy, el sistema operativo de la EC2 (node_exporter) y el
+# propio Prometheus. Todas las direcciones son nombres de contenedor de la red
+# "demo_andys", salvo node_exporter, que vive en la red del host.
+# =============================================================================
+
+global:
+  scrape_interval: 15s          # frecuencia por defecto: suficiente para infraestructura
+  scrape_timeout: 5s            # un target que tarda más de 5 s se marca como fallido (up = 0)
+  evaluation_interval: 15s      # cada 15 s se recalculan las reglas de registro y de alerta
+  external_labels:              # etiquetas que viajan con toda serie que salga de este Prometheus
+    empresa: andysmotors        # identifica al cliente si mañana se federa con otro Prometheus
+    entorno: lab                # mismo valor que la etiqueta Entorno de la taxonomía FinOps
+
+rule_files:
+  - /etc/prometheus/reglas.yml  # SLI precalculados, pérdidas en CLP y alertas (ver reglas.yml)
+
+scrape_configs:
+
+  # ---------------------------------------------------------------------------
+  # 1. Plataformas de negocio. Se usa un intervalo de 10 s porque el post-mortem
+  #    exige detectar en minutos: con 10 s, una ventana rate[2m] ya tiene 12
+  #    muestras y la detección no depende de un solo scrape.
+  # ---------------------------------------------------------------------------
+  - job_name: plataformas-andys
+    scrape_interval: 10s        # más fino que el global: aquí están las métricas de negocio
+    metrics_path: /metrics      # ruta estándar que expone prom-client en cada plataforma
+    static_configs:
+      - targets: ["web-api:8081"]          # sitio público: visitas, contactos y llamadas a stock/agenda/crm
+        labels: {capa: frontend, criticidad: media}
+      - targets: ["stock-api:8082"]        # consultas de stock y vehículos disponibles
+        labels: {capa: backend, criticidad: media}
+      - targets: ["agenda-api:8083"]       # agendamientos solicitados vs. confirmados (falla agenda_silenciosa)
+        labels: {capa: backend, criticidad: critica}
+      - targets: ["crm-api:8084"]          # oportunidades creadas vs. vinculadas (falla crm_huerfano)
+        labels: {capa: backend, criticidad: alta}
+      - targets: ["pagos-api:8085"]        # pagos por resultado y latencia del proveedor (gateway_lento/rechazos)
+        labels: {capa: backend, criticidad: critica}
+      - targets: ["gateway-externo:8086"]  # proveedor externo de pagos: autorizaciones por resultado
+        labels: {capa: externo, criticidad: critica}
+    # Nota: cada plataforma ya etiqueta sus series con servicio=<plataforma>
+    # (setDefaultLabels en metrics.js), por eso no se repite aquí.
+
+  # ---------------------------------------------------------------------------
+  # 2. Balanceador HAProxy: la vista "desde afuera". Durante el incidente
+  #    mostró todo verde; se mantiene para contrastarla con las de negocio.
+  # ---------------------------------------------------------------------------
+  - job_name: haproxy
+    scrape_interval: 15s
+    metrics_path: /metrics      # exporter Prometheus nativo de HAProxy 3.0 (frontend de estadísticas :8404)
+    static_configs:
+      - targets: ["haproxy:8404"]
+        labels: {capa: borde, criticidad: alta}
+
+  # ---------------------------------------------------------------------------
+  # 3. Sistema operativo de la instancia EC2 (CPU, memoria, disco, red).
+  #    host.docker.internal apunta al host gracias a extra_hosts del compose.
+  # ---------------------------------------------------------------------------
+  - job_name: node
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["host.docker.internal:9100"]
+        labels: {capa: infraestructura, instancia_ec2: andys-motors-eft}
+    metric_relabel_configs:     # se descartan series que no se grafican para controlar la cardinalidad (FinOps)
+      - source_labels: [__name__]
+        regex: "node_(scrape_collector_.*|cooling_.*|power_supply_.*|thermal_zone_.*)"
+        action: drop
+
+  # ---------------------------------------------------------------------------
+  # 4. El propio Prometheus: muestras ingeridas, duración de reglas y tamaño
+  #    de la TSDB. Sirve para saber si el monitoreo está sano.
+  # ---------------------------------------------------------------------------
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels: {capa: monitoreo, criticidad: media}

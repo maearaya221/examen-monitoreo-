@@ -1,0 +1,216 @@
+# =============================================================================
+# reglas.yml - Reglas de registro y de alerta de Andys Motors
+# -----------------------------------------------------------------------------
+# Reglas de registro (record): precalculan cada 15 s los SLI y las pérdidas
+#   en CLP. Los dashboards leen estas series ya calculadas, de modo que abren
+#   rápido aunque el rango sea de varias horas, y todos los paneles usan
+#   exactamente la misma fórmula.
+# Reglas de alerta (alert): replican en Prometheus los umbrales que las
+#   alarmas de CloudWatch notifican a soporte. Se ven en Status > Alerts de
+#   Prometheus y sirven de segunda línea si CloudWatch no recibe logs.
+#
+# Umbrales tomados de los niveles de servicio corporativos (post-mortem 2.3):
+#   Disponibilidad técnica  SLO >= 99,5 %   SLA >= 99,0 %
+#   Latencia p95            SLO <= 2 s      SLA <= 3 s
+#   Éxito de negocio        SLO >= 99 %     SLA >= 98 %
+# Parámetros económicos (post-mortem 4.2):
+#   agendamiento perdido  CLP 279.720   (margen 1.332.000 x conversión 21 %)
+#   oportunidad huérfana  CLP 186.480   (margen 1.332.000 x conversión 14 %)
+#   reserva no pagada     CLP 1.132.200 (margen 1.332.000 x conversión 85 %)
+#   rechazo normal 4 %, abandono tras pago fallido 22 % (47 de 213 en el incidente)
+# =============================================================================
+
+groups:
+
+  # ---------------------------------------------------------------------------
+  # SLI técnicos por plataforma (ventana de 5 min, la misma de las alertas)
+  # ---------------------------------------------------------------------------
+  - name: andys-sli-tecnicos
+    interval: 15s                       # el grupo se recalcula cada 15 s (igual al evaluation_interval)
+    rules:                              # lista de reglas del grupo
+      # Proporción de respuestas 5xx por plataforma. Se excluyen /health y
+      # /metrics porque no son tráfico de clientes y diluirían el error real.
+      - record: andys:http_errores_5xx:ratio_rate5m
+        expr: |
+          sum by (servicio) (rate(http_requests_total{status_code=~"5..", route!~"/health|/metrics"}[5m]))
+          /
+          sum by (servicio) (rate(http_requests_total{route!~"/health|/metrics"}[5m]))
+
+      # Latencia p95 por plataforma, en segundos. sum by (servicio, le) agrega
+      # los buckets de todas las rutas antes de calcular el percentil.
+      - record: andys:http_latencia_p95:5m
+        expr: |
+          histogram_quantile(0.95,
+            sum by (servicio, le) (rate(http_request_duration_seconds_bucket{route!~"/health|/metrics"}[5m])))
+
+      # Latencia p95 de lo que cada plataforma espera de otra (o del proveedor
+      # externo). Aísla la causa: si sube aquí y no la CPU, el problema está aguas abajo.
+      - record: andys:dependencia_latencia_p95:5m
+        expr: |
+          histogram_quantile(0.95,
+            sum by (servicio, destino, le) (rate(dependencia_request_duration_seconds_bucket[5m])))
+
+  # ---------------------------------------------------------------------------
+  # SLI de negocio (lo que el post-mortem no podía ver)
+  # ---------------------------------------------------------------------------
+  - name: andys-sli-negocio
+    interval: 15s                       # el grupo se recalcula cada 15 s (igual al evaluation_interval)
+    rules:                              # lista de reglas del grupo
+      # Éxito de agendamiento = confirmados en BD / solicitados por clientes.
+      - record: andys:agenda_exito:ratio_rate5m
+        expr: |
+          sum(rate(agendamientos_confirmados_total[5m]))
+          /
+          sum(rate(agendamientos_solicitados_total[5m]))
+
+      # Oportunidades del CRM que quedaron asociadas a un cliente.
+      - record: andys:crm_vinculacion:ratio_rate5m
+        expr: |
+          sum(rate(oportunidades_vinculadas_total[5m]))
+          /
+          sum(rate(oportunidades_creadas_total[5m]))
+
+      # Pagos no aprobados (rechazado + error) sobre el total de pagos.
+      - record: andys:pagos_no_aprobados:ratio_rate5m
+        expr: |
+          sum(rate(pagos_total{resultado!="aprobado"}[5m]))
+          /
+          sum(rate(pagos_total[5m]))
+
+  # ---------------------------------------------------------------------------
+  # Pérdida estimada en CLP por minuto (ventana de 2 min para que el panel
+  # reaccione rápido). clamp_min(..., 0) evita pérdidas negativas por desfase
+  # entre contadores de distintos scrapes.
+  # ---------------------------------------------------------------------------
+  - name: andys-perdidas-clp
+    interval: 15s                       # el grupo se recalcula cada 15 s (igual al evaluation_interval)
+    rules:                              # lista de reglas del grupo
+      - record: andys:perdida_clp_por_minuto
+        labels: {causa: agenda}           # agendamientos confirmados al cliente pero no guardados
+        expr: |
+          clamp_min(
+            sum(rate(agendamientos_solicitados_total[2m])) - sum(rate(agendamientos_confirmados_total[2m])), 0
+          ) * 60 * 279720
+
+      - record: andys:perdida_clp_por_minuto
+        labels: {causa: crm}              # oportunidades que el vendedor no ve
+        expr: |
+          clamp_min(
+            sum(rate(oportunidades_creadas_total[2m])) - sum(rate(oportunidades_vinculadas_total[2m])), 0
+          ) * 60 * 186480
+
+      - record: andys:perdida_clp_por_minuto
+        labels: {causa: pagos}            # solo el exceso sobre el 4 % normal, por el 22 % que abandona
+        expr: |
+          clamp_min(
+            sum(rate(pagos_total{resultado!="aprobado"}[2m])) - 0.04 * sum(rate(pagos_total[2m])), 0
+          ) * 60 * 0.22 * 1132200
+
+  # ---------------------------------------------------------------------------
+  # Costo mensual proyectado de la observabilidad en producción (USD, precios
+  # de lista us-east-1). Son constantes de la proyección FinOps del README:
+  # se publican como series para mostrarlas junto a la pérdida en el mismo
+  # dashboard. Si cambia el diseño, se actualiza aquí y en el README.
+  # ---------------------------------------------------------------------------
+  - name: andys-costo-observabilidad
+    interval: 60s                       # constantes: basta recalcularlas cada minuto
+    rules:
+      - record: andys:costo_observabilidad_usd_mes
+        labels: {componente: "EC2 t3.medium de monitoreo"}
+        expr: vector(30.37)               # 0,0416 USD/h x 730 h
+      - record: andys:costo_observabilidad_usd_mes
+        labels: {componente: "EBS gp3 50 GiB para Prometheus"}
+        expr: vector(4.00)                # 50 GiB x 0,08 USD
+      - record: andys:costo_observabilidad_usd_mes
+        labels: {componente: "CloudWatch Logs ingesta"}
+        expr: vector(4.92)                # 9,84 GB/mes x 0,50 USD (volumen medido en la simulación y escalado)
+      - record: andys:costo_observabilidad_usd_mes
+        labels: {componente: "CloudWatch Logs almacenamiento 30 d"}
+        expr: vector(0.30)                # 9,84 GB x 0,03 USD
+      - record: andys:costo_observabilidad_usd_mes
+        labels: {componente: "Métricas personalizadas"}
+        expr: vector(4.50)                # 15 series x 0,30 USD
+      - record: andys:costo_observabilidad_usd_mes
+        labels: {componente: "Alarmas CloudWatch"}
+        expr: vector(0.60)                # 6 métricas en 4 alarmas x 0,10 USD
+      - record: andys:costo_observabilidad_usd_mes
+        labels: {componente: "Dashboard CloudWatch"}
+        expr: vector(3.00)                # 1 dashboard x 3 USD
+      - record: andys:costo_observabilidad_usd_mes
+        labels: {componente: "Logs Insights y SNS"}
+        expr: vector(0.60)                # ~100 GB escaneados x 0,005 USD + correos SNS
+
+  # ---------------------------------------------------------------------------
+  # Alertas. "for" exige que la condición se mantenga, para no alertar por un
+  # solo scrape ruidoso. severity: page = despierta a soporte; ticket = se revisa en horario.
+  # ---------------------------------------------------------------------------
+  - name: andys-alertas                 # grupo de alertas (se ven en Status > Alerts)
+    rules:
+      - alert: AgendaExitoBajoSLO
+        expr: andys:agenda_exito:ratio_rate5m < 0.99
+        for: 2m
+        labels: {severity: page, plataforma: agenda, slo: exito-negocio}
+        annotations:
+          summary: "Agenda confirma menos del 99 % de lo que recibe ({{ $value | humanizePercentage }})"
+          description: "Los clientes reciben 201 pero el agendamiento no llega a la base de datos. Revisar el último despliegue de Agenda."
+
+      - alert: CRMOportunidadesSinCliente
+        expr: andys:crm_vinculacion:ratio_rate5m < 0.99
+        for: 2m
+        labels: {severity: page, plataforma: crm, slo: exito-negocio}
+        annotations:
+          summary: "Solo {{ $value | humanizePercentage }} de las oportunidades queda vinculada a un cliente"
+
+      - alert: PagosLatenciaSobreSLO
+        expr: andys:http_latencia_p95:5m{servicio="pagos"} > 2
+        for: 2m
+        labels: {severity: page, plataforma: pagos, slo: latencia}
+        annotations:
+          summary: "p95 de Pagos en {{ $value | humanizeDuration }} (SLO 2 s, SLA 3 s)"
+
+      - alert: ProveedorPagosLento
+        expr: andys:dependencia_latencia_p95:5m{destino="gateway-externo"} > 1
+        for: 2m
+        labels: {severity: ticket, plataforma: pagos, slo: latencia}
+        annotations:
+          summary: "El proveedor externo responde en {{ $value | humanizeDuration }} (normal ~0,25 s)"
+
+      - alert: PagosRechazoAnomalo
+        expr: andys:pagos_no_aprobados:ratio_rate5m > 0.10
+        for: 2m
+        labels: {severity: page, plataforma: pagos, slo: exito-negocio}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} de los pagos no se aprueba (normal 4 %)"
+
+      - alert: LatenciaPlataformaSobreSLO
+        expr: andys:http_latencia_p95:5m{servicio!="pagos"} > 2
+        for: 5m
+        labels: {severity: ticket, slo: latencia}
+        annotations:
+          summary: "p95 de {{ $labels.servicio }} en {{ $value | humanizeDuration }} (SLO 2 s)"
+
+      # Quema rápida del presupuesto de error de disponibilidad (SLO 99,5 % -> presupuesto 0,5 %).
+      # 14,4x es la tasa que agota el 2 % del presupuesto mensual en una hora (práctica SRE).
+      # No se alerta sobre 0,5 % directo: el proveedor externo ya devuelve ~1,4 % de 502 en
+      # operación normal (quema 2,8x, hallazgo documentado en el README) y la alerta quedaría
+      # disparada todo el día, que es la fatiga de alertas que se quiere evitar.
+      - alert: QuemaRapidaPresupuestoDisponibilidad
+        expr: andys:http_errores_5xx:ratio_rate5m > (14.4 * 0.005)
+        for: 2m
+        labels: {severity: page, slo: disponibilidad}
+        annotations:
+          summary: "{{ $labels.servicio }} con {{ $value | humanizePercentage }} de 5xx: quema 14,4x o más del presupuesto de error"
+
+      - alert: TargetCaido
+        expr: up == 0
+        for: 1m
+        labels: {severity: page, slo: disponibilidad}
+        annotations:
+          summary: "Prometheus no puede leer {{ $labels.job }} en {{ $labels.instance }}"
+
+      - alert: CPUInstanciaAlta
+        expr: 100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 80
+        for: 5m
+        labels: {severity: ticket, capa: infraestructura}
+        annotations:
+          summary: "CPU de la EC2 en {{ $value | printf \"%.0f\" }} %"

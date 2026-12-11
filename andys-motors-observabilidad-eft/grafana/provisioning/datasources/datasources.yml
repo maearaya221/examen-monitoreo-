@@ -1,0 +1,26 @@
+# =============================================================================
+# Data sources de Grafana, provisionados como código (se cargan al arrancar)
+# =============================================================================
+apiVersion: 1                              # formato de provisioning de Grafana
+
+datasources:
+  # Prometheus del stack: métricas técnicas, de negocio y pérdidas en CLP
+  - name: Prometheus Andys                 # nombre visible en los paneles
+    uid: prometheus-andys                  # identificador fijo que usan los JSON de los dashboards
+    type: prometheus                       # plugin nativo de Prometheus
+    access: proxy                          # Grafana consulta desde el servidor, no desde el navegador
+    url: http://prometheus:9090            # nombre del servicio en la red "monitoreo" del compose
+    isDefault: true                        # data source por defecto de Explore
+    editable: false                        # no se puede modificar desde la interfaz: la verdad está en este archivo
+    jsonData:
+      timeInterval: 10s                    # igual al scrape de las plataformas: $__rate_interval nunca baja de 4 muestras
+      httpMethod: POST                     # consultas largas (rangos de horas) sin límite de largo de URL
+
+  # CloudWatch: volumen de logs ingeridos y métricas personalizadas AndysMotors
+  - name: CloudWatch Andys
+    uid: cloudwatch-andys
+    type: cloudwatch                       # plugin nativo de AWS CloudWatch
+    editable: false
+    jsonData:
+      authType: default                    # cadena de credenciales del SDK: usa el rol LabRole de la instancia (IMDSv2)
+      defaultRegion: us-east-1             # región del Learner Lab

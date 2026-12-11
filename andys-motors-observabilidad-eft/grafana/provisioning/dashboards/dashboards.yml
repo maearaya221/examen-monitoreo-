@@ -1,0 +1,15 @@
+# =============================================================================
+# Proveedor de dashboards: Grafana lee los JSON de /var/lib/grafana/dashboards
+# =============================================================================
+apiVersion: 1
+
+providers:
+  - name: andys-motors                     # nombre del proveedor
+    orgId: 1                               # organización por defecto
+    folder: Andys Motors - INC-2026-1114   # carpeta donde aparecen los tres dashboards
+    type: file                             # los dashboards vienen de archivos del repositorio
+    disableDeletion: true                  # nadie puede borrarlos desde la interfaz
+    allowUiUpdates: false                  # los cambios se hacen en el JSON y se versionan en Git
+    updateIntervalSeconds: 30              # relee los archivos cada 30 s: basta copiar el JSON nuevo
+    options:
+      path: /var/lib/grafana/dashboards    # carpeta montada desde grafana/dashboards

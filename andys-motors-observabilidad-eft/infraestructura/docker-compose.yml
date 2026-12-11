@@ -1,0 +1,102 @@
+# =============================================================================
+# Stack de observabilidad Open Source de Andys Motors (EFT ADY1103)
+# -----------------------------------------------------------------------------
+# Levanta Prometheus, Grafana y node_exporter en la misma instancia EC2 donde
+# corre el entorno del caso (seis plataformas, PostgreSQL y HAProxy).
+#
+# Decisión de red: Prometheus se conecta a la red de Docker del caso
+# ("demo_andys") en vez de usar network_mode: host. Así encuentra cada
+# plataforma por el nombre de su contenedor (agenda-api:8083, etc.), no
+# depende de la IP privada de la instancia y no obliga a publicar puertos
+# internos. node_exporter sí usa la red del host, porque debe medir la tarjeta
+# de red y los discos reales de la EC2, no los de un contenedor.
+#
+# Uso (desde esta carpeta):
+#   docker compose up -d        levanta el stack
+#   docker compose ps           revisa el estado
+#   docker compose down         lo detiene (los datos quedan en los volúmenes)
+# =============================================================================
+
+name: observabilidad                      # nombre fijo del proyecto: contenedores observabilidad-*
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # Prometheus: recolecta (pull) las métricas de los ocho targets cada 10-15 s
+  # ---------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v3.0.1         # versión fija: un "latest" puede cambiar entre la prueba y la defensa
+    container_name: obs-prometheus        # nombre estable para referirlo desde Grafana
+    restart: unless-stopped               # vuelve solo si la instancia se reinicia (el Learner Lab la detiene)
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml     # archivo de targets y reglas (montado abajo)
+      - --storage.tsdb.path=/prometheus                  # carpeta de la base de series de tiempo
+      - --storage.tsdb.retention.time=15d                # rotación por tiempo: 15 días cubren la investigación post-incidente
+      - --storage.tsdb.retention.size=2GB                # rotación por tamaño: tope duro para no llenar el disco de 30 GiB
+      - --web.enable-lifecycle                           # permite recargar la configuración con POST /-/reload sin reiniciar
+    volumes:
+      # Se monta la CARPETA y no cada archivo: un bind mount de archivo queda amarrado al
+      # inode original, y al reemplazar reglas.yml (git pull, tar) Prometheus seguiría leyendo
+      # la versión vieja aunque se llame a /-/reload. Con la carpeta, basta el reload.
+      - ../prometheus:/etc/prometheus:ro  # prometheus.yml y reglas.yml comentados, solo lectura
+      - datos_prometheus:/prometheus      # datos persistentes entre reinicios
+    ports:
+      - "9090:9090"                       # interfaz web; el grupo de seguridad la abre solo para la IP del administrador
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # permite alcanzar a node_exporter, que vive en la red del host
+    networks:
+      - monitoreo                         # red propia del stack (Grafana -> Prometheus)
+      - andys                             # red del caso: llega a las plataformas por nombre de contenedor
+
+  # ---------------------------------------------------------------------------
+  # node_exporter: métricas del sistema operativo de la instancia EC2
+  # ---------------------------------------------------------------------------
+  node-exporter:
+    image: prom/node-exporter:v1.8.2      # exporter oficial de métricas de Linux
+    container_name: obs-node-exporter
+    restart: unless-stopped
+    network_mode: host                    # mide la red real de la EC2; escucha en el puerto 9100 del host
+    pid: host                             # ve los procesos del host, no solo los del contenedor
+    command:
+      - --path.rootfs=/host               # lee /proc, /sys y los discos del host montado en /host
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)   # descarta pseudo-sistemas y capas de Docker
+    volumes:
+      - /:/host:ro,rslave                 # raíz del host en solo lectura
+
+  # ---------------------------------------------------------------------------
+  # Grafana: los tres dashboards (Infraestructura, Negocio, Costos y Pérdidas)
+  # ---------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:11.3.0         # versión fija, compatible con el JSON de los dashboards
+    container_name: obs-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?define GRAFANA_ADMIN_PASSWORD en .env}   # se genera al instalar; nunca va al repositorio
+      GF_AUTH_ANONYMOUS_ENABLED: "true"           # lectura sin login para la sala de crisis y las grabaciones
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer          # el anónimo solo ve; no puede borrar ni editar dashboards
+      GF_USERS_VIEWERS_CAN_EDIT: "true"           # habilita Explore para ejecutar PromQL ad hoc durante un incidente
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 5s      # permite refresco cada 5 s en los dashboards en vivo
+      GF_DATE_FORMATS_DEFAULT_TIMEZONE: America/Santiago   # horas en hora de Chile, igual que el post-mortem
+      GF_ANALYTICS_REPORTING_ENABLED: "false"     # no envía estadísticas de uso a terceros
+      AWS_REGION: us-east-1                       # región para el data source de CloudWatch (credenciales del rol LabRole)
+    volumes:
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro   # data sources y proveedor de dashboards como código
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro   # JSON de los tres dashboards
+      - datos_grafana:/var/lib/grafana                        # base interna de Grafana (usuarios, preferencias)
+    ports:
+      - "3000:3000"                       # interfaz web; abierta solo para la IP del administrador
+    depends_on:
+      - prometheus                        # arranca después de Prometheus
+    networks:
+      - monitoreo
+
+networks:
+  monitoreo:                              # red interna del stack
+    driver: bridge
+  andys:                                  # red ya creada por el docker-compose del caso
+    external: true
+    name: demo_andys                      # proyecto "demo" + red "andys" del compose del docente
+
+volumes:
+  datos_prometheus:                       # series de tiempo
+  datos_grafana:                          # estado de Grafana
