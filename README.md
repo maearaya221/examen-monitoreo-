@@ -10,18 +10,7 @@ incidente con el script `simular_incidente.py` del docente.
 
 ---
 
-## Declaración de uso de Inteligencia Artificial
 
-Sí se utilizaron herramientas de Inteligencia Artificial en este encargo.
-
-| Aspecto | Detalle |
-|---|---|
-| Herramienta | Claude (Anthropic), modelo Claude Opus 5.5, usado desde la aplicación de escritorio Claude (Claude Code) con la extensión Claude in Chrome, que operó la consola de AWS del Learner Lab, CloudShell y EC2 Instance Connect en el navegador |
-| Propósito | Asistencia de punta a punta: (1) leer la pauta, el post-mortem y el código del docente y proponer la arquitectura; (2) escribir los archivos de configuración comentados, los scripts de despliegue y los tres dashboards; (3) operar la consola de AWS, CloudShell y EC2 Instance Connect para crear los recursos, lanzar la simulación y recalibrar dos umbrales con los datos de la línea base; (4) tomar las capturas de consola sin puntero y armar los GIF con un navegador sin interfaz; (5) redactar este README y la presentación ejecutiva. |
-| Prompts | Solicitud principal: "ahora realiza la monitoreo y observabilidad, utiliza el mismo lab. analisa la evaluacion y realizala" (junto a la captura del ítem de la EFT en AVA). Indicaciones posteriores: "creame el informe, presentecaion, cuando realices capturas que no se vea el puntero del mouse"; "realiza todo lo que pida la evaluacion"; "todo guardalo en esta ruta (carpeta local de trabajo) y este es el repositorio del profesor https://github.com/asanchezo-duoc/ADY1103-Activities"; "da lo mismo el correo, despues yo le saco captura, dejo un apartado en el informe para pegarlas, sigue con lo demas". |
-| Responsabilidad | Las cifras, umbrales y conclusiones provienen de la telemetría registrada durante la simulación y del post-mortem del docente. La defensa oral y las capturas del correo de SNS están a cargo de quien firma el informe |
-
----
 
 ## Índice
 
