@@ -15,15 +15,4 @@
 
 IP de administración usada en el grupo de seguridad: 190.114.42.151/32 (cambia si cambia la red).
 
-## Pendiente del usuario
 
-- Confirmar el correo de suscripción de AWS SNS en mae.araya@duocuc.cl.
-- Capturar el correo de ALARM (y el de OK) y guardarlo como
-  `andys-motors-observabilidad-eft/evidencias/alarmas_sns/correo_alarma.png` y `correo_ok.png`.
-
-## Limpieza al terminar (después de la defensa)
-
-1. EC2 > Instancias > andys-motors-eft > Terminar.
-2. CloudWatch > Alarmas: borrar las cuatro AndysMotors-*; Dashboards: AndysMotors-EFT-Incidente.
-3. SNS: borrar andysmotors-soporte-n1. S3: vaciar y borrar el bucket de artefactos.
-4. No tocar los recursos de la EFT de Arquitectura Cloud (CleanMarket).
